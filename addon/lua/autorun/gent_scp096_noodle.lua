@@ -267,6 +267,11 @@ else
         return "Gentoi_scp96_".. ent:EntIndex().. "_".. ply:EntIndex()
     end
 
+    -- Só o CalcView da base de pills precisa sair do caminho enquanto a câmera do 096 está ativa.
+    local BASE_CALCVIEW = "momo_calcview"
+    local savedBaseCalcView
+    local cameraGeneration = 0
+
     net.Receive("Gentoi_scp096_CameraCode_n", function()
         local ply = LocalPlayer()
         local ent = net.ReadEntity()
@@ -274,40 +279,92 @@ else
         timer.Simple(0,function()
             if !IsValid(ent) then return end
 
-            local savedCalcViewHooks = {}
+            cameraGeneration = cameraGeneration + 1
+            local generation = cameraGeneration
 
-            local calcViewHooks = hook.GetTable().CalcView or {}
-            for k, v in pairs(calcViewHooks) do
-                if k ~= hookID then
-                    savedCalcViewHooks[k] = v
-                    hook.Remove("CalcView", k)
+            local baseHook = (hook.GetTable().CalcView or {})[BASE_CALCVIEW]
+            if baseHook then
+                savedBaseCalcView = baseHook
+                hook.Remove("CalcView", BASE_CALCVIEW)
+            end
+
+            local name6 = "gent_scp096_pillview"
+            local name5 = "gent_scp096_pillview_think"
+
+            -- Guarda só o que este script escondeu, para não revelar o que outros esconderam.
+            local hidden = {}
+            local function setHidden(target, state)
+                if state then
+                    if not target:GetNoDraw() then
+                        target:SetNoDraw(true)
+                        hidden[target] = true
+                    end
+                elseif hidden[target] then
+                    target:SetNoDraw(false)
+                    hidden[target] = nil
                 end
             end
 
-            local name6 = "momo_calcview_".. ply:Nick()
-            local name5 = "gentoi_remove_n_".. ply:Nick()
-            hook.Add("EntityRemoved", name5, function(removedent)
-                if removedent == ent then
-                    hook.Remove('CalcView', name6)
-                    hook.Remove("EntityRemoved", name5)
-                    hook.Remove("Think", name5)
-                    for savedID, func in pairs(savedCalcViewHooks) do
-                        hook.Add("CalcView", savedID, func)
+            local function restoreHidden()
+                for target in pairs(hidden) do
+                    if IsValid(target) then target:SetNoDraw(false) end
+                end
+                hidden = {}
+            end
+
+            local function teardown()
+                restoreHidden()
+                if generation ~= cameraGeneration then return end
+                hook.Remove('CalcView', name6)
+                hook.Remove("EntityRemoved", name5)
+                hook.Remove("Think", name5)
+                if savedBaseCalcView then
+                    hook.Add("CalcView", BASE_CALCVIEW, savedBaseCalcView)
+                    savedBaseCalcView = nil
+                end
+            end
+
+            hook.Add("EntityRemoved", name5, function(removedent, fullUpdate)
+                if removedent == ent and not fullUpdate then teardown() end
+            end)
+
+            local npcs, npcsNext = {}, 0
+
+            hook.Add("Think", name5, function()
+                if not IsValid(ent) then return end
+
+                if not ent:GetNWBool("Gentoi_scp96_rage_toggle") then
+                    if next(hidden) then restoreHidden() end
+                    return
+                end
+
+                local name = "Gentoi_scp96_" .. ent:EntIndex() .. "_" .. ply:EntIndex()
+
+                local function update(v)
+                    if v == ply or (v:IsPlayer() and v:Team() == TEAM_SPECTATOR) or v:Health() < 0.1 then
+                        setHidden(v, false)
+                        return
                     end
-                    savedCalcViewHooks = {}
 
-                    for _, v in ipairs(ents.GetAll()) do
-                        if IsValid(v) then
-                            local name = scp096_returntablename(ply, ent)
-                            if v:GetNWBool(name) then
-                                v:SetNoDraw(false)
-                            else
-                                v:SetNoDraw(false)
-                            end
+                    local hide = not v:GetNWBool(name)
+                    setHidden(v, hide)
+                    local wep = v.GetActiveWeapon and v:GetActiveWeapon()
+                    if IsValid(wep) then setHidden(wep, hide) end
+                end
 
+                for _, v in ipairs(player.GetAll()) do update(v) end
+
+                if not SherlockHNS then
+                    if CurTime() >= npcsNext then
+                        npcsNext = CurTime() + 1
+                        npcs = {}
+                        for _, v in ipairs(ents.GetAll()) do
+                            if v:IsNPC() or v:IsNextBot() then npcs[#npcs + 1] = v end
                         end
                     end
-
+                    for _, v in ipairs(npcs) do
+                        if IsValid(v) then update(v) end
+                    end
                 end
             end)
             
@@ -400,7 +457,7 @@ else
                     local targetOrigin = tr.HitPos
                     local targetFOV = currentOMTable.fov
 
-                    local t = math.Clamp((CurTime() - transitionStart) / transitionTime, 0, 1)
+                    local t = transitionTime > 0 and math.Clamp((CurTime() - transitionStart) / transitionTime, 0, 1) or 1
 
                     local smoothOrigin = LerpVector(t, lastOrigin, targetOrigin)
                     local smoothFOV = Lerp(t, lastFOV, targetFOV)
@@ -437,7 +494,7 @@ else
                     local targetOrigin = tr.HitPos
                     local targetFOV = currentOMTable.fov
 
-                    local t = math.Clamp((CurTime() - transitionStart) / transitionTime, 0, 1)
+                    local t = transitionTime > 0 and math.Clamp((CurTime() - transitionStart) / transitionTime, 0, 1) or 1
 
                     local smoothOrigin = LerpVector(t, lastOrigin, targetOrigin)
                     local smoothFOV = Lerp(t, lastFOV, targetFOV)
@@ -479,6 +536,7 @@ else
                 end
 
                 local cam = ent:GetAttachment(ent:LookupAttachment('camera'))
+                if not cam then return end
 
                 ply:AddFlags(FL_NOTARGET)
                 ply:Freeze(true)
@@ -619,8 +677,19 @@ hook.Add("OnEntityCreated", "scp096_gent_noodles_initialize", function(ent)
 
                         if SERVER then
                             --Anims
-                            local anims = table.Copy(self.formTable.anims.default or {})
-                            table.Merge(anims, (IsValid(ply:GetActiveWeapon()) and self.formTable.anims[ply:GetActiveWeapon():GetHoldType()]) or (self.forceAnimSet and self.formTable.anims[self.forceAnimSet]) or {})
+                            -- tabela mesclada e sequências em cache (mesma técnica do pill_ent_costume)
+                            local formAnims = self.formTable.anims
+                            local wep = ply:GetActiveWeapon()
+                            local over = (IsValid(wep) and formAnims[wep:GetHoldType()])
+                                or (self.forceAnimSet and formAnims[self.forceAnimSet])
+                                or false
+                            self.animCache = self.animCache or {}
+                            local anims = self.animCache[over]
+                            if not anims then
+                                anims = table.Copy(formAnims.default or {})
+                                if over then table.Merge(anims, over) end
+                                self.animCache[over] = anims
+                            end
                             local anim
                             --local useSeqVel=true
                             local overrideRate
@@ -688,20 +757,28 @@ hook.Add("OnEntityCreated", "scp096_gent_noodles_initialize", function(ent)
                             end
                             self:SetNWString("Animlastplayed", anim)
 
-                            local ShouldAlternate = table.Copy(self.formTable.anims.ShouldAlternate or {})
-                            if type(ShouldAlternate[anim]) == "function" and ShouldAlternate[anim](self) then
-                                if ShouldAlternate[anim](self) ~= nil and isstring(ShouldAlternate[anim](self)) then
-                                    
-                                    anim = ShouldAlternate[anim](self)
-                                end
+                            local alternate = formAnims.ShouldAlternate and formAnims.ShouldAlternate[anim]
+                            if isfunction(alternate) then
+                                local replacement = alternate(self)
+                                if isstring(replacement) then anim = replacement end
                             end
 
-                            if (anim and puppet:GetSequence() ~= puppet:LookupSequence(anim)) or self.animStart or (self.formTable.autoRestartAnims and puppet:GetCycle() == 1) then
-                                puppet:ResetSequence(puppet:LookupSequence(anim))
+                            if self.seqCachePuppet ~= puppet then
+                                self.seqCache = {}
+                                self.seqCachePuppet = puppet
+                            end
+
+                            local seq = anim and self.seqCache[anim]
+                            if anim and seq == nil then
+                                seq = puppet:LookupSequence(anim)
+                                self.seqCache[anim] = seq
+                            end
+
+                            if (anim and puppet:GetSequence() ~= seq) or self.animStart or (self.formTable.autoRestartAnims and puppet:GetCycle() == 1) then
+                                puppet:ResetSequence(seq or puppet:LookupSequence(anim))
                                 puppet:SetCycle(0)
                                 self.animCycle = 0
                             end
-
                             self.animStart = nil
                             local seq_vel = puppet:GetSequenceGroundSpeed(puppet:GetSequence())
 
@@ -906,10 +983,10 @@ hook.Add("OnEntityCreated", "scp096_gent_noodles_initialize", function(ent)
 
                         --if vel > 0 or math.abs(math.AngleDifference(puppet:GetAngles().y, ply:EyeAngles().y)) > 350 then
 
-                        local animsshouldspn = table.Copy(self.formTable.anims.ShouldMoveRotate or {})
-                        if animsshouldspn[currentanim] or (type(animsshouldspn[currentanim]) == "function" and animsshouldspn[currentanim](self)) then
-                            
-                            local typeofitem = (type(animsshouldspn[currentanim]) == "function" and animsshouldspn[currentanim](self)) or animsshouldspn[currentanim]
+                        local rotateRules = self.formTable.anims.ShouldMoveRotate
+                        local typeofitem = rotateRules and rotateRules[currentanim]
+                        if isfunction(typeofitem) then typeofitem = typeofitem(self) end
+                        if typeofitem then
                             local function SetTargetAngle(ang)
                                 ang.p = 0
                                 puppet:SetNW2Vector("SyncAng", ang:Forward())

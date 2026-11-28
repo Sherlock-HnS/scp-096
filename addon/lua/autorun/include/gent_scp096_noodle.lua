@@ -40,75 +40,99 @@ local function AdvancedPillSound(SoundData, ent)
 end
 
 hook.Add("SetupMove", "Gentoi_thescp96_moveset_e", function(ply, mv, cmd)
-
-
-
-    if ply:GetNWFloat("DisablePlayerMovement_Gentoi_The_scp96") >= CurTime() or ply:GetNWFloat("Disable_Gentoi_The_scp96_stunned") >= CurTime() then
+    local now = CurTime()
+    if ply:GetNWFloat("DisablePlayerMovement_Gentoi_The_scp96") >= now or ply:GetNWFloat("Disable_Gentoi_The_scp96_stunned") >= now then
         mv:SetForwardSpeed(0)
         mv:SetSideSpeed(0)
         mv:SetUpSpeed(0)
         mv:SetButtons(0)
     end
-    
+
+    -- O SCP 096 nunca pula. Checar a pill direto evita um NWFloat reescrito a cada tick.
     if mv:KeyDown(IN_JUMP) then
-        if ply:GetNWFloat("nojump_Gentoi_The_scp96") >= CurTime() then
+        local pill = ply.pk_pill_ent
+        if IsValid(pill) and pill.formTable and pill.formTable.Gentoi_scp96 then
             mv:SetButtons(bit.band(mv:GetButtons(), bit.bnot(IN_JUMP)))
         end
     end
 end)
-
-
 local function scp096_returntablename( ply, ent )
     if !IsValid(ply) then return end
     return "Gentoi_scp96_".. ent:EntIndex().. "_".. ply:EntIndex()
 end
+
+local SCAN_INTERVAL = 0.1
+
+-- Players sempre; NPCs/NextBots só fora do gamemode (a Kill API só aceita players).
+local npcCache, npcCacheNext = {}, 0
+local function scp096_candidates()
+    local list = player.GetAll()
+    if SherlockHNS then return list end
+
+    if CurTime() >= npcCacheNext then
+        npcCacheNext = CurTime() + 1
+        npcCache = {}
+        for _, v in ipairs(ents.GetAll()) do
+            if v:IsNPC() or v:IsNextBot() then npcCache[#npcCache + 1] = v end
+        end
+    end
+
+    for _, v in ipairs(npcCache) do
+        if IsValid(v) then list[#list + 1] = v end
+    end
+    return list
+end
+
+-- Quem pode ver o rosto / continuar marcado como alvo.
+local function scp096_eligible(pilluser, v)
+    if not IsValid(v) or v == pilluser or v:Health() < 0.1 then return false end
+    if not v:IsPlayer() then return v:IsNPC() or v:IsNextBot() end
+    if not v:Alive() or v:Team() == TEAM_SPECTATOR then return false end
+
+    if SherlockHNS then
+        if SherlockHNS.IsBystander(v) then return false end
+        if IsValid(pilluser) and pilluser:Team() == TEAM_KILLERS and v:Team() == TEAM_KILLERS
+            and not (SherlockHNS.Config and SherlockHNS.Config.FriendlyFire) then
+            return false
+        end
+    end
+    return true
+end
+
 local function tracefuntion(pilluser, functionth)
     if not SERVER then return end
 
-    local enttable = {}
-    local allEntities = table.Add(player.GetAll(), ents.GetAll())
+    local pill = pilluser.pk_pill_ent
+    if not IsValid(pill) then return end
 
-    local puppet = pilluser.pk_pill_ent:GetPuppet()
+    local puppet = pill:GetPuppet()
     if not IsValid(puppet) then return end
 
     local bone = puppet:LookupBone("Head")
     if not bone then return end
 
     local headPos = puppet:GetBonePosition(bone)
+    local name = scp096_returntablename(pilluser, pill)
+    local enttable = {}
 
-    for _, v in ipairs(allEntities) do
-        if not IsValid(v) then continue end
+    for _, v in ipairs(scp096_candidates()) do
+        -- checagens baratas primeiro; o trace de visibilidade fica por último
+        if v:GetNWBool(name) then continue end
         if v:GetNWFloat("gentoi_scp096_jumpscare_kill") > 0 then continue end
-        if v:IsPlayer() and v:Team() == TEAM_SPECTATOR then continue end
+        if not scp096_eligible(pilluser, v) then continue end
 
-        if (v:IsPlayer() or v:IsNextBot() or v:IsNPC()) and v:Health() >= 0.1 then
-            if v == pilluser then continue end
-            if v:GetClass() == "pill_puppet" then continue end
-            if not pilluser:Visible(v) then continue end
+        local eyeAng = v:EyeAngles()
+        local targetAng = (headPos - v:EyePos()):Angle()
 
-            local eyePos = v:EyePos()
-            local eyeAng = v:EyeAngles()
+        local fov = v:IsPlayer() and v:GetFOV() or 90
+        local halfFOV_H = fov * 0.5 * 1.5
+        local halfFOV_V = fov * 0.5 * 0.6
 
-            local dir = (headPos - eyePos):GetNormalized()
-            local targetAng = dir:Angle()
+        if math.abs(math.AngleDifference(eyeAng.y, targetAng.y)) > halfFOV_H then continue end
+        if math.abs(math.AngleDifference(eyeAng.p, targetAng.p)) > halfFOV_V then continue end
+        if not pilluser:Visible(v) then continue end
 
-            local yawDiff = math.AngleDifference(eyeAng.y, targetAng.y)
-            local pitchDiff = math.AngleDifference(eyeAng.p, targetAng.p)
-
-            local fov = v:IsPlayer() and v:GetFOV() or 90
- 
-
-            local sideBias = 1.5
-            halfFOV_H = fov * 0.5 * sideBias
-            local halfFOV_V = (fov * 0.5) * 0.6
-
-            if math.abs(yawDiff) <= halfFOV_H and math.abs(pitchDiff) <= halfFOV_V then
-                local name = scp096_returntablename(pilluser, pilluser.pk_pill_ent)
-                if v:GetNWBool(name) then continue end
-
-                table.insert(enttable, v)
-            end
-        end
+        enttable[#enttable + 1] = v
     end
 
     functionth(enttable)
@@ -120,164 +144,157 @@ hook.Add("PlayerSpawn", "gentoi_scp096_jumpscare_kill", function(ply)
     end
 end)
 
+-- Alvos: ent.scpTargets (servidor) é a única fonte de verdade; o contador é
+-- sempre recalculado a partir dela, sem hooks/CallOnRemove por alvo.
+local function scp096_synccounter(ent)
+    ent:SetNWFloat("Gentoi_scp96_counter", table.Count(ent.scpTargets))
+end
+
 local function scp096_removetable(ply, ent, target)
-    if !IsValid(ent) or !IsValid(target) then return end
+    if not SERVER or not IsValid(ent) or not ent.scpTargets or not ent.scpTargets[target] then return end
+
+    local name = ent.scpTargets[target]
+    ent.scpTargets[target] = nil
+    if IsValid(target) then target:SetNWBool(name, false) end
+    scp096_synccounter(ent)
+end
+
+local function scp096_addtotable(ply, ent, target)
+    if not SERVER or !IsValid(ply) or !IsValid(ent) or !IsValid(target) then return end
+
+    ent.scpTargets = ent.scpTargets or {}
+    if ent.scpTargets[target] then return end
 
     local name = scp096_returntablename(ply, ent)
-    if target:GetNWBool(name) then
-        target:SetNWBool(name, false)
+    ent.scpTargets[target] = name
+    target:SetNWBool(name, true)
+    scp096_synccounter(ent)
+end
 
-        ent:SetNWFloat("Gentoi_scp96_counter",math.max(0, ent:GetNWFloat("Gentoi_scp96_counter", 0) - 1))
-        hook.Remove("PlayerDeath", name.." ".. target:EntIndex())
+-- Remove quem morreu, saiu, virou espectador ou passou para o time do killer (infecção).
+local function scp096_prunetargets(ply, ent)
+    if not ent.scpTargets then return end
+    for target in pairs(ent.scpTargets) do
+        if not scp096_eligible(ply, target) then
+            scp096_removetable(ply, ent, target)
+        end
     end
 end
 
-
-local function scp096_addtotable(ply, ent, target)
-    if !IsValid(ent) or !IsValid(target) then return end
-
-    local name = scp096_returntablename(ply, ent)
-    if target:GetNWBool(name) then return end
-
-    target:SetNWBool(name, true)
-    ent:SetNWFloat( "Gentoi_scp96_counter", ent:GetNWFloat("Gentoi_scp96_counter", 0) + 1)
-
-    target:CallOnRemove("scp096_cleanup_" .. name, function()
-        if !IsValid(ent) then return end
-        ent:SetNWFloat("Gentoi_scp96_counter",math.max(0, ent:GetNWFloat("Gentoi_scp96_counter", 0) - 1))
-    end)
-
-    ent:CallOnRemove("scp096_cleanup_ent_" .. name, function()
-        if !IsValid(target) then return end
-        target:SetNWBool(name, false)
-    end)
-
-    hook.Add("PlayerDeath", name.." ".. target:EntIndex(), function(victim)
-        if victim ~= target then return end
-        scp096_removetable(ply, ent, target)
-        hook.Remove("PlayerDeath", name.." ".. target:EntIndex())
-    end)
+local function scp096_cleartargets(ent)
+    if not SERVER or not ent.scpTargets then return end
+    for target, name in pairs(ent.scpTargets) do
+        if IsValid(target) then target:SetNWBool(name, false) end
+    end
+    ent.scpTargets = {}
+    if IsValid(ent) then scp096_synccounter(ent) end
 end
 
 if SERVER then
+    hook.Add("PlayerDeath", "gent_scp096_targetdeath", function(victim)
+        for _, ply in ipairs(player.GetAll()) do
+            local ent = ply.pk_pill_ent
+            if IsValid(ent) and ent.scpTargets then
+                scp096_removetable(ply, ent, victim)
+            end
+        end
+    end)
+
+    -- AddOriginToPVS só existe no servidor: sem isto o halo some para alvos fora do PVS.
+    hook.Add("SetupPlayerVisibility", "gent_scp096_visible", function(ply)
+        local ent = ply.pk_pill_ent
+        if not IsValid(ent) or not ent.scpTargets then return end
+        for target in pairs(ent.scpTargets) do
+            if IsValid(target) then AddOriginToPVS(target:GetPos()) end
+        end
+    end)
 else
 
     local scp096_faceSprite = Material("models/gentoi/scp/scp096/black")
-    hook.Add("PostDrawTranslucentRenderables", "gent_scp096_drawface_sprite", function()
-        local eyePos = EyePos()
+    local faceCovered = {}
 
+    local function IsChildOfHead(ent, bone, headBone)
+        local parent = ent:GetBoneParent(bone)
+        while parent and parent ~= -1 do
+            if parent == headBone then return true end
+            parent = ent:GetBoneParent(parent)
+        end
+        return false
+    end
+
+    -- A varredura de todas as entidades roda 10x/s, e não em todo frame de render.
+    timer.Create("gent_scp096_facescan", 0.1, 0, function()
+        local lp = LocalPlayer()
+        if not IsValid(lp) then return end
+
+        local found, now = {}, CurTime()
         for _, ent in ipairs(ents.GetAll()) do
-            if not IsValid(ent) then continue end
-
-
-            local boneCount = ent:GetBoneCount()
-            if ent:GetNWEntity("JumpscareDeathThing_ent_scp096") == LocalPlayer() then
+            if ent:GetNWEntity("JumpscareDeathThing_ent_scp096") == lp and not ent.scpHeadHidden then
                 local headBone = ent:LookupBone("ValveBiped.Bip01_Head1")
                 if headBone then
-                    local function IsChildOfHead(bone)
-                        local parent = ent:GetBoneParent(bone)
-
-                        while parent and parent ~= -1 do
-                            if parent == headBone then
-                                return true
-                            end
-                            parent = ent:GetBoneParent(parent)
-                        end
-
-                        return false
-                    end
-
-                    for i = 0, boneCount - 1 do
-                        if i == headBone or IsChildOfHead(i) then
+                    ent.scpHeadHidden = true
+                    for i = 0, ent:GetBoneCount() - 1 do
+                        if i == headBone or IsChildOfHead(ent, i, headBone) then
                             ent:ManipulateBoneScale(i, Vector(0, 0, 0))
                         end
                     end
                 end
             end
-            
-            if ent:GetNWFloat("DrawBlackSqaure_scp096") <= CurTime() then
-                continue 
-            end
 
+            if ent:GetNWFloat("DrawBlackSqaure_scp096") > now then
+                found[#found + 1] = ent
+            end
+        end
+        faceCovered = found
+    end)
+
+    hook.Add("PostDrawTranslucentRenderables", "gent_scp096_drawface_sprite", function(bDepth, bSkybox)
+        if bSkybox or #faceCovered == 0 then return end
+
+        local offset = LocalPlayer():EyeAngles():Forward() * -10
+        local now = CurTime()
+
+        for _, ent in ipairs(faceCovered) do
+            if not IsValid(ent) or ent:GetNWFloat("DrawBlackSqaure_scp096") <= now then continue end
+
+            local boneCount = ent:GetBoneCount()
             if not boneCount or boneCount <= 0 then continue end
+
             local headBone = ent:LookupBone("ValveBiped.Bip01_Head1")
             local headPos
-
-            if headBone then
-                headPos = ent:GetBonePosition(headBone)
-            end
-
-            if not headPos or headPos == vector_origin then
-                headPos = ent:EyePos()
-            end
-
-            local drawPos = headPos + LocalPlayer():EyeAngles():Forward()*-10
+            if headBone then headPos = ent:GetBonePosition(headBone) end
+            if not headPos or headPos == vector_origin then headPos = ent:EyePos() end
 
             render.SetMaterial(scp096_faceSprite)
-
-            local size = 25
-
-            render.DrawSprite(
-                drawPos,
-                size,
-                size,
-                color_black
-            )
+            render.DrawSprite(headPos + offset, 25, 25, color_black)
         end
     end)
 
-
-    hook.Add("SetupPlayerVisibility", "gent_scp096_visible", function()
-        local ply = LocalPlayer()
-        local pillentity = LocalPlayer().pk_pill_ent
-
-        if IsValid(pillentity) then
-            if pillentity.formTable then
-                if pillentity.formTable.Gentoi_scp96 then
-                    for _, ent in ipairs(ents.GetAll()) do
-                        if IsValid(ent) then
-                            if ent:IsPlayer() or ent:IsNPC() or ent:IsNextBot() then
-                                local name = scp096_returntablename(ply, pillentity)
-                                if ent:GetNWBool(name) then
-                                    AddOriginToPVS(ent:GetPos())
-                                end
-                            end 
-                        end
-                    end
-                end
-            end
-        end
-    end)
+    local haloTargets, haloNext = {}, 0
+    local haloColor = Color(255, 0, 0)
 
     hook.Add( "PreDrawHalos", "gent_scp096_halo", function()
         local ply = LocalPlayer()
-        local pillentity = LocalPlayer().pk_pill_ent
+        local pillentity = ply.pk_pill_ent
 
-        if IsValid(pillentity) then
-            if pillentity.formTable then
-                if pillentity.formTable.Gentoi_scp96 then
-                    local entities = {}
+        if not IsValid(pillentity) or not pillentity.formTable or not pillentity.formTable.Gentoi_scp96 then return end
 
-                    for _, ent in ipairs(ents.GetAll()) do
-                        if IsValid(ent) then
-                            if (ent:IsPlayer() or ent:IsNPC() or ent:IsNextBot()) and ent:Health()>0.1 then
-                                local name = scp096_returntablename(ply, pillentity)
-                                if ent:GetNWBool(name) then
-                                    table.insert(entities, ent)
-                                end
-                                        
-                            end
-                        end
-                    end
-
-                    halo.Add(entities, Color(255,0,0), 0, 0, 2, true, true)
-                    halo.Add(entities, Color(255,0,0), 6, 6, 2, true, true)
+        if CurTime() >= haloNext then
+            haloNext = CurTime() + SCAN_INTERVAL
+            haloTargets = {}
+            local name = scp096_returntablename(ply, pillentity)
+            for _, ent in ipairs(scp096_candidates()) do
+                if ent:GetNWBool(name) and ent:Health() > 0.1 then
+                    haloTargets[#haloTargets + 1] = ent
                 end
             end
         end
+
+        if #haloTargets == 0 then return end
+        halo.Add(haloTargets, haloColor, 0, 0, 2, true, true)
+        halo.Add(haloTargets, haloColor, 6, 6, 2, true, true)
     end )
 end
-
 local function racheljackietien_jumpscare(ply, ent, duration, customanimstuff)
     if SERVER then
         if not ent.IsInJumpscare then ent.IsInJumpscare = 0 end
@@ -288,7 +305,10 @@ local function racheljackietien_jumpscare(ply, ent, duration, customanimstuff)
         local jumpscare_entity = nil
 
 if SherlockHNS then
-    jumpscare_entity = SherlockHNS.FindVictim(ply, ent:LocalToWorld(Vector(0, 0, 50)), 90)
+    jumpscare_entity = SherlockHNS.FindVictim(ply, ent:LocalToWorld(Vector(0, 0, 50)), 90, {
+        -- sem isto o agarrão atravessa paredes finas e portas
+        filter = function(victim) return ply:Visible(victim) end,
+    })
 else
     for _, ent2 in pairs(ents.FindInSphere(ent:LocalToWorld(Vector(0, 0, 50)), 90)) do
                 if (ent2:IsPlayer() or ent2:IsNextBot() or ent2:IsNPC()) and ent2:Health() >= 0.1 then
@@ -323,8 +343,8 @@ if SherlockHNS and IsValid(jumpscare_entity) and jumpscare_entity:IsPlayer() the
             targetAngle.p = 0
             targetAngle.r = 0
 
-            ply:SetNWInt("DisablePlayerMovement_Gentoi_The_scp96", duration+CurTime())
-            jumpscare_entity:SetNWInt("DisablePlayerMovement_Gentoi_The_scp96", duration+CurTime())
+            ply:SetNWFloat("DisablePlayerMovement_Gentoi_The_scp96", duration+CurTime())
+            jumpscare_entity:SetNWFloat("DisablePlayerMovement_Gentoi_The_scp96", duration+CurTime())
 
 
             ent.IsInJumpscare = CurTime() + duration
@@ -359,7 +379,7 @@ if SherlockHNS and IsValid(jumpscare_entity) and jumpscare_entity:IsPlayer() the
                 end
                 jumpscare_entity:SetPos(ent.entitylastpos)
                 jumpscare_entity:SetAngles(ent.entitylastang)
-                jumpscare_entity:SetNWInt("DisablePlayerMovement_Gentoi_The_scp96", CurTime())
+                jumpscare_entity:SetNWFloat("DisablePlayerMovement_Gentoi_The_scp96", CurTime())
                 jumpscare_entity:SetNWFloat("gentoi_scp096_jumpscare_kill", 0)
             end)
 
@@ -370,6 +390,31 @@ if SherlockHNS and IsValid(jumpscare_entity) and jumpscare_entity:IsPlayer() the
 
 end
 
+
+local DefaultFootsteps = {
+    [MAT_ANTLION] = { "physics/flesh/flesh_impact_hard1.wav", "physics/flesh/flesh_impact_hard2.wav", "physics/flesh/flesh_impact_hard3.wav", "physics/flesh/flesh_impact_hard4.wav", "physics/flesh/flesh_impact_hard5.wav", "physics/flesh/flesh_impact_hard6.wav" },
+    [MAT_BLOODYFLESH] = { "physics/flesh/flesh_squishy_impact_hard1.wav", "physics/flesh/flesh_squishy_impact_hard2.wav", "physics/flesh/flesh_squishy_impact_hard3.wav", "physics/flesh/flesh_squishy_impact_hard4.wav" },
+    [MAT_CONCRETE] = {"player/footsteps/concrete1.wav", "player/footsteps/concrete2.wav", "player/footsteps/concrete3.wav", "player/footsteps/concrete4.wav" },
+    [MAT_DIRT] = { "player/footsteps/dirt1.wav", "player/footsteps/dirt2.wav", "player/footsteps/dirt3.wav", "player/footsteps/dirt4.wav" },
+    [MAT_EGGSHELL] = {"physics/flesh/flesh_impact_hard1.wav", "physics/flesh/flesh_impact_hard2.wav", "physics/flesh/flesh_impact_hard3.wav", "physics/flesh/flesh_impact_hard4.wav", "physics/flesh/flesh_impact_hard5.wav", "physics/flesh/flesh_impact_hard6.wav" },
+    [MAT_FLESH] = {"physics/flesh/flesh_impact_hard1.wav","physics/flesh/flesh_impact_hard2.wav","physics/flesh/flesh_impact_hard3.wav","physics/flesh/flesh_impact_hard4.wav","physics/flesh/flesh_impact_hard5.wav","physics/flesh/flesh_impact_hard6.wav"},
+    [MAT_GRATE] = {"player/footsteps/chainlink1.wav","player/footsteps/chainlink2.wav","player/footsteps/chainlink3.wav","player/footsteps/chainlink4.wav"},
+    [MAT_ALIENFLESH] = { "physics/flesh/flesh_impact_hard1.wav", "physics/flesh/flesh_impact_hard2.wav", "physics/flesh/flesh_impact_hard3.wav", "physics/flesh/flesh_impact_hard4.wav", "physics/flesh/flesh_impact_hard5.wav","physics/flesh/flesh_impact_hard6.wav"},
+    [MAT_SNOW] = {"player/footsteps/grass1.wav", "player/footsteps/grass2.wav","player/footsteps/grass3.wav","player/footsteps/grass4.wav"},
+    [MAT_PLASTIC] = {"physics/plastic/plastic_box_impact_soft1.wav","physics/plastic/plastic_box_impact_soft2.wav","physics/plastic/plastic_box_impact_soft3.wav","physics/plastic/plastic_box_impact_soft4.wav"},
+    [MAT_METAL] = {"player/footsteps/metal1.wav","player/footsteps/metal2.wav","player/footsteps/metal3.wav","player/footsteps/metal4.wav"},
+    [MAT_SAND] = {"player/footsteps/sand1.wav","player/footsteps/sand2.wav","player/footsteps/sand3.wav","player/footsteps/sand4.wav"},
+    [MAT_FOLIAGE] = {"player/footsteps/grass1.wav","player/footsteps/grass2.wav","player/footsteps/grass3.wav","player/footsteps/grass4.wav"},
+    [MAT_COMPUTER] = {"player/footsteps/metal1.wav","player/footsteps/metal2.wav","player/footsteps/metal3.wav","player/footsteps/metal4.wav"},
+    [MAT_SLOSH] = {"player/footsteps/slosh1.wav","player/footsteps/slosh2.wav","player/footsteps/slosh3.wav","player/footsteps/slosh4.wav"},
+    [MAT_TILE] = {"player/footsteps/tile1.wav","player/footsteps/tile2.wav","player/footsteps/tile3.wav","player/footsteps/tile4.wav"},
+    [MAT_GRASS] = {"player/footsteps/grass1.wav","player/footsteps/grass2.wav","player/footsteps/grass3.wav","player/footsteps/grass4.wav"},
+    [MAT_VENT] = {"player/footsteps/duct1.wav","player/footsteps/duct2.wav","player/footsteps/duct3.wav","player/footsteps/duct4.wav"},
+    [MAT_WOOD] = {"player/footsteps/wood1.wav","player/footsteps/wood2.wav","player/footsteps/wood3.wav","player/footsteps/wood4.wav"},
+    [MAT_DEFAULT] = {"player/footsteps/concrete1.wav","player/footsteps/concrete2.wav","player/footsteps/concrete3.wav","player/footsteps/concrete4.wav"},
+    [MAT_GLASS] = {"physics/glass/glass_sheet_step1.wav","physics/glass/glass_sheet_step2.wav","physics/glass/glass_sheet_step3.wav","physics/glass/glass_sheet_step4.wav"},
+    [MAT_WARPSHIELD] = {"physics/glass/glass_sheet_step1.wav","physics/glass/glass_sheet_step2.wav","physics/glass/glass_sheet_step3.wav","physics/glass/glass_sheet_step4.wav"}
+}
 
 pk_pills.packStart("SCP 096", "gentoi_noodles_SCP096", "pills/pill_gent_scp096.png")
 
@@ -553,30 +598,6 @@ pk_pills.register('pill_gent_scp096', {
         if event == "Step" then
 
             if not ply:OnGround() then return end
-            local DefaultFootsteps = {
-                [MAT_ANTLION] = { "physics/flesh/flesh_impact_hard1.wav", "physics/flesh/flesh_impact_hard2.wav", "physics/flesh/flesh_impact_hard3.wav", "physics/flesh/flesh_impact_hard4.wav", "physics/flesh/flesh_impact_hard5.wav", "physics/flesh/flesh_impact_hard6.wav" },
-                [MAT_BLOODYFLESH] = { "physics/flesh/flesh_squishy_impact_hard1.wav", "physics/flesh/flesh_squishy_impact_hard2.wav", "physics/flesh/flesh_squishy_impact_hard3.wav", "physics/flesh/flesh_squishy_impact_hard4.wav" },
-                [MAT_CONCRETE] = {"player/footsteps/concrete1.wav", "player/footsteps/concrete2.wav", "player/footsteps/concrete3.wav", "player/footsteps/concrete4.wav" },
-                [MAT_DIRT] = { "player/footsteps/dirt1.wav", "player/footsteps/dirt2.wav", "player/footsteps/dirt3.wav", "player/footsteps/dirt4.wav" },
-                [MAT_EGGSHELL] = {"physics/flesh/flesh_impact_hard1.wav", "physics/flesh/flesh_impact_hard2.wav", "physics/flesh/flesh_impact_hard3.wav", "physics/flesh/flesh_impact_hard4.wav", "physics/flesh/flesh_impact_hard5.wav", "physics/flesh/flesh_impact_hard6.wav" },
-                [MAT_FLESH] = {"physics/flesh/flesh_impact_hard1.wav","physics/flesh/flesh_impact_hard2.wav","physics/flesh/flesh_impact_hard3.wav","physics/flesh/flesh_impact_hard4.wav","physics/flesh/flesh_impact_hard5.wav","physics/flesh/flesh_impact_hard6.wav"},
-                [MAT_GRATE] = {"player/footsteps/chainlink1.wav","player/footsteps/chainlink2.wav","player/footsteps/chainlink3.wav","player/footsteps/chainlink4.wav"},
-                [MAT_ALIENFLESH] = { "physics/flesh/flesh_impact_hard1.wav", "physics/flesh/flesh_impact_hard2.wav", "physics/flesh/flesh_impact_hard3.wav", "physics/flesh/flesh_impact_hard4.wav", "physics/flesh/flesh_impact_hard5.wav","physics/flesh/flesh_impact_hard6.wav"},
-                [MAT_SNOW] = {"player/footsteps/grass1.wav", "player/footsteps/grass2.wav","player/footsteps/grass3.wav","player/footsteps/grass4.wav"},
-                [MAT_PLASTIC] = {"physics/plastic/plastic_box_impact_soft1.wav","physics/plastic/plastic_box_impact_soft2.wav","physics/plastic/plastic_box_impact_soft3.wav","physics/plastic/plastic_box_impact_soft4.wav"},
-                [MAT_METAL] = {"player/footsteps/metal1.wav","player/footsteps/metal2.wav","player/footsteps/metal3.wav","player/footsteps/metal4.wav"},
-                [MAT_SAND] = {"player/footsteps/sand1.wav","player/footsteps/sand2.wav","player/footsteps/sand3.wav","player/footsteps/sand4.wav"},
-                [MAT_FOLIAGE] = {"player/footsteps/grass1.wav","player/footsteps/grass2.wav","player/footsteps/grass3.wav","player/footsteps/grass4.wav"},
-                [MAT_COMPUTER] = {"player/footsteps/metal1.wav","player/footsteps/metal2.wav","player/footsteps/metal3.wav","player/footsteps/metal4.wav"},
-                [MAT_SLOSH] = {"player/footsteps/slosh1.wav","player/footsteps/slosh2.wav","player/footsteps/slosh3.wav","player/footsteps/slosh4.wav"},
-                [MAT_TILE] = {"player/footsteps/tile1.wav","player/footsteps/tile2.wav","player/footsteps/tile3.wav","player/footsteps/tile4.wav"},
-                [MAT_GRASS] = {"player/footsteps/grass1.wav","player/footsteps/grass2.wav","player/footsteps/grass3.wav","player/footsteps/grass4.wav"},
-                [MAT_VENT] = {"player/footsteps/duct1.wav","player/footsteps/duct2.wav","player/footsteps/duct3.wav","player/footsteps/duct4.wav"},
-                [MAT_WOOD] = {"player/footsteps/wood1.wav","player/footsteps/wood2.wav","player/footsteps/wood3.wav","player/footsteps/wood4.wav"},
-                [MAT_DEFAULT] = {"player/footsteps/concrete1.wav","player/footsteps/concrete2.wav","player/footsteps/concrete3.wav","player/footsteps/concrete4.wav"},
-                [MAT_GLASS] = {"physics/glass/glass_sheet_step1.wav","physics/glass/glass_sheet_step2.wav","physics/glass/glass_sheet_step3.wav","physics/glass/glass_sheet_step4.wav"},
-                [MAT_WARPSHIELD] = {"physics/glass/glass_sheet_step1.wav","physics/glass/glass_sheet_step2.wav","physics/glass/glass_sheet_step3.wav","physics/glass/glass_sheet_step4.wav"}
-            }
             local tr = util.TraceLine({
                 start = ply:GetPos(),
                 endpos = ply:GetPos() - ply:GetUp()*999,
@@ -594,6 +615,7 @@ pk_pills.register('pill_gent_scp096', {
 
             
             local cam = ent:GetPuppet():GetAttachment(ent:GetPuppet():LookupAttachment('camera'))
+            if not cam then return end
 
             for i=1,3 do
                 local effectdata = EffectData()
@@ -611,6 +633,13 @@ pk_pills.register('pill_gent_scp096', {
             if SERVER then
                 timer.Simple(0,function()
                     if !IsValid(ent) then return end
+
+                    -- Antes dos returns: no gamemode ent.jumpscare_entity é sempre nil.
+                    local fake = ent:GetNWEntity("JumpscareDeathThing_ent")
+                    if IsValid(fake) then
+                        fake:SetNWFloat("DrawBlackSqaure_scp096", 1e9+CurTime())
+                    end
+
                     local jumpscare_entity = ent.jumpscare_entity
                     if IsValid(jumpscare_entity) then
                         jumpscare_entity:SetNoDraw(false)
@@ -626,10 +655,11 @@ pk_pills.register('pill_gent_scp096', {
                         ent.jumpscare_entity = nil
                         jumpscare_entity:SetPos(ent.entitylastpos)
                         jumpscare_entity:SetAngles(ent.entitylastang)
-                        net.WriteEntity(puppet)
+                        net.Start('gentoi_scp096_cam')
+                        net.WriteEntity(ent:GetPuppet())
                         net.WriteBool(false)
                         net.Send(jumpscare_entity)
-                        jumpscare_entity:Kill(ply)
+                        jumpscare_entity:Kill()
 
                     else
                         --[[
@@ -641,9 +671,6 @@ pk_pills.register('pill_gent_scp096', {
                     end
 
                     ent:RemoveCallOnRemove("RachelJumpscare"..ent:EntIndex())
-                    if IsValid(ent:GetNWEntity("JumpscareDeathThing_ent")) then
-                        ent:GetNWEntity("JumpscareDeathThing_ent"):SetNWInt("DrawBlackSqaure_scp096", 1e9+CurTime())
-                    end
                 end)
             end
         end
@@ -651,9 +678,6 @@ pk_pills.register('pill_gent_scp096', {
 
     noodles_gent_scp096_initialize=function(initializetable,initializetable2,initializetable3)
         if SERVER then
-            hook.Add("PlayerFootstep", "DisableFootstepID_OM:".. tostring(initializetable2["entity"]:EntIndex()), function(ply)
-                if entityply == ply then return true end
-            end)
             if initializetable2["player"]:IsPlayer() then
                 net.Start("Gentoi_scp096_CameraCode_n")
                 net.WriteEntity(initializetable2["entity"])
@@ -691,10 +715,13 @@ pk_pills.register('pill_gent_scp096', {
         if CLIENT then
             local ent = initializetable2["entity"]
             local name = "gent_scp_096_"..ent:EntIndex()
+            local nextSoundThink = 0
             hook.Add("Think",  name, function()
                 if !IsValid(ent) then 
                     hook.Remove("Think", name)
                     return end
+                if CurTime() < nextSoundThink then return end
+                nextSoundThink = CurTime() + 0.1
                 local ply = LocalPlayer()
 
                 local dist = ply:GetPos():DistToSqr(ent:GetPos())
@@ -750,14 +777,15 @@ pk_pills.register('pill_gent_scp096', {
                         end
                         if not ent.SCP096_Ambience then
                             ent.SCP096_Ambience = CreateSound(ent, "gentoi/scp096/Ambiance.wav")
-                            ent.SCP096_Ambience:PlayEx(0, 100)
                             ent.SCP096_Ambience:SetSoundLevel(100)
+                            ent.SCP096_Ambience:PlayEx(0, 100)
                             ent.SCP096_Ambience:ChangeVolume(1, 1)
+                            ent.SCP096_AmbienceVolume = 1
                         else
-                            if ent:GetNWFloat("nearwall_scp_096") > CurTime() then
-                                ent.SCP096_Ambience:ChangeVolume(0.1, 1)
-                            else
-                                ent.SCP096_Ambience:ChangeVolume(1, 1)
+                            local volume = ent:GetNWFloat("nearwall_scp_096") > CurTime() and 0.1 or 1
+                            if ent.SCP096_AmbienceVolume ~= volume then
+                                ent.SCP096_AmbienceVolume = volume
+                                ent.SCP096_Ambience:ChangeVolume(volume, 1)
                             end
                         end
 
@@ -778,27 +806,18 @@ pk_pills.register('pill_gent_scp096', {
                 end
             end)
         end
-        if IsValid(initializetable2["player"]) then
+        if SERVER and IsValid(initializetable2["player"]) then
             initializetable2["player"]:SetNWFloat("Disable_Gentoi_The_scp96_stunned", CurTime())
-            for i, v in ipairs(ents.GetAll()) do
-                local name = scp096_returntablename(initializetable2["player"], initializetable2["entity"])
-                if v:GetNWBool(name) then
-                    v:SetNWBool(name, false)
-                end
-            end
-        end   
+        end
+        scp096_cleartargets(initializetable2["entity"])
     end,
 
     noodles_gent_scp096_onremove=function(initializetable,initializetable2,initializetable3)
-        if IsValid(initializetable2["player"]) then
+        if SERVER and IsValid(initializetable2["player"]) then
             initializetable2["player"]:SetNWFloat("Disable_Gentoi_The_scp96_stunned", CurTime())
-            for i, v in ipairs(ents.GetAll()) do
-                local name = scp096_returntablename(initializetable2["player"], initializetable2["entity"])
-                if v:GetNWBool(name) then
-                    v:SetNWBool(name, false)
-                end
-            end
-        end           
+            initializetable2["player"]:SetNWFloat("DisablePlayerMovement_Gentoi_The_scp96", CurTime())
+        end
+        scp096_cleartargets(initializetable2["entity"])
         initializetable2["entity"]:StopSound("gentoi/scp096/Triggered.wav")
         if initializetable2["entity"].SCP096_Ambience then
             initializetable2["entity"].SCP096_Ambience:Stop()
@@ -811,24 +830,10 @@ pk_pills.register('pill_gent_scp096', {
     end,
 
     noodles_gent_scp096_think = function(ply, ent)
-        ply:SetNWFloat("nojump_Gentoi_The_scp96", CurTime()+0.1)
+        -- A máquina de estados é do servidor; no cliente ela só sobrescrevia NWVars localmente.
+        if not SERVER then return end
         if not ent:GetNWBool("StartTime2") then return end
         if ent:GetNWFloat("StartTime") > CurTime() then return end
-
-        if ent:GetNWFloat("nearwall_scp_096") > CurTime() then
-            if ent:GetNWBool("OnIntializeThink") then
-                ent:SetNWBool("OnIntializeThink", false)
-                if ent.SCP096_Ambience then ent.SCP096_Ambience:ChangeVolume(0.15, 1) end
-            end
-        else
-            if not ent:GetNWBool("OnIntializeThink") then
-                ent:SetNWBool("OnIntializeThink", true)
-                if not ent:GetNWBool("Gentoi_scp96_rage_toggle") then
-                    if ent.SCP096_Ambience then ent.SCP096_Ambience:ChangeVolume(1, 1) end
-                end
-            end
-
-        end
 
         -- speed handeling
         local speed = {
@@ -886,6 +891,9 @@ pk_pills.register('pill_gent_scp096', {
         end
 
         --rage handeling
+        if CurTime() >= (ent.scpNextScan or 0) then
+        ent.scpNextScan = CurTime() + 0.1
+        scp096_prunetargets(ply, ent)
         tracefuntion(
             ply, 
             function(starelist)
@@ -906,6 +914,7 @@ pk_pills.register('pill_gent_scp096', {
                 end
             end
         )
+        end
 
         if (ent:GetNWFloat("Gentoi_scp96_counter") > 0 and ent:GetNWFloat("Bar_scp096_rage_cd") < CurTime()) or ent:GetNWBool("increaseShyGuy") then
 
@@ -924,7 +933,7 @@ pk_pills.register('pill_gent_scp096', {
                     ent:SetNWFloat("gent_scp096_cutscenebar", CurTime()+ duration)
                     ent:SetNWBool("increaseShyGuy", true)
 
-                    if duration == 30 then
+                    if not ent:GetNWBool("Gentoi_scp96_rage_toggle_CanUseWhenever_forced") then
                         AdvancedPillSound(
                             {
                                 stringe = "gentoi/scp096/Triggered.wav",
@@ -1020,7 +1029,11 @@ pk_pills.register('pill_gent_scp096', {
                         if tr.Hit then
                             local entity = tr.Entity
                             if IsValid(entity) then
-                                if entity:GetClass() == "prop_door_rotating" or entity:GetClass() == "func_door_rotating" then
+                                if entity:GetClass() == "func_door_rotating" then
+                                    -- porta de brush ("*N") não pode virar prop_physics: só destranca e abre
+                                    entity:Fire("Unlock")
+                                    entity:Fire("Open")
+                                elseif entity:GetClass() == "prop_door_rotating" then
                                     local dprop = ents.Create("prop_physics")
                                     if not IsValid(dprop) then return end
 
@@ -1067,7 +1080,7 @@ pk_pills.register('pill_gent_scp096', {
                         end
 
                         for _, fling in ipairs(ents.FindInSphere(ply:GetPos() + Vector(0,0,30), 60)) do
-                            if not IsValid(fling) then continue end
+                            if not IsValid(fling) or fling:IsPlayer() or fling:IsNPC() or fling:IsNextBot() then continue end
 
                             local phys = fling:GetPhysicsObject()
                             if IsValid(phys) then
@@ -1232,13 +1245,13 @@ pk_pills.register('pill_gent_scp096', {
             end
         end
         if button == KEY_1 then
-            if ent:GetNWFloat("Bar_scp096_rage_buildup") > CurTime() then return end
-            if ent:GetNWFloat("Gentoi_scp96_ragedur") > CurTime() then return end
-            if ent:GetNWFloat("Bar_scp096_rage_cd") > CurTime() then return end
-            if ent:GetNWBool("Gentoi_scp96_rage_toggle_CanUseWhenever") then
-                ent:SetNWBool("Gentoi_scp96_rage_toggle_CanUseWhenever", false)
-                ent:SetNWBool("Gentoi_scp96_rage_toggle_CanUseWhenever_forced", true)
-            end
+            if not SERVER then return end
+            if ent:GetNWFloat("Bar_scp096_rage_buildup") > CurTime() then return false end
+            if ent:GetNWFloat("Gentoi_scp96_ragedur") > CurTime() then return false end
+            if ent:GetNWFloat("Bar_scp096_rage_cd") > CurTime() then return false end
+            if not ent:GetNWBool("Gentoi_scp96_rage_toggle_CanUseWhenever") then return false end
+            ent:SetNWBool("Gentoi_scp96_rage_toggle_CanUseWhenever", false)
+            ent:SetNWBool("Gentoi_scp96_rage_toggle_CanUseWhenever_forced", true)
         end
     end,
     
@@ -1246,7 +1259,9 @@ pk_pills.register('pill_gent_scp096', {
         mode = 'trigger',
         func = function(ply, ent)
             if SERVER then
-                if ent:GetNWFloat("Gentoi_scp96_ragedur") > CurTime() then
+                -- fora da fúria não há ataque: não inicia o cooldown do killer
+                if ent:GetNWFloat("Gentoi_scp96_ragedur") <= CurTime() then return false end
+                do
                     local anim = ent:GetPuppet():LookupSequence("Kill")
                     local dur = ent:GetPuppet():SequenceDuration(anim)
                     return racheljackietien_jumpscare(
@@ -1290,6 +1305,9 @@ pk_pills.register('pill_gent_scp096', {
                                 ent:SetNWEntity("JumpscareDeathThing_ent", JumpscareFakeEntity)
                                 JumpscareFakeEntity:SetNWEntity("JumpscareDeathThing_ent_scp096", entity)
 
+                                local jumpscareCancelled = false
+                                local jumpscareEndsAt = CurTime() + math.max(engine.TickInterval(), dur)
+
                                 local oldcolor = entity:GetColor()
                         local wasHidden = entity:GetNoDraw()
                                 local oldRender = entity:GetRenderMode()
@@ -1314,7 +1332,7 @@ pk_pills.register('pill_gent_scp096', {
                                 end)
 
                                 timer.Simple(dur,function()
-                                    if !IsValid(ent) then return end
+                                    if jumpscareCancelled or !IsValid(ent) then return end
                                     ent:RemoveCallOnRemove("jumpscareend_afkeacfharcter_"..ent:EntIndex())
                                     if not IsValid(JumpscareAnimEntity) then return end
                             JumpscareAnimEntity:SetParent(NULL)
@@ -1330,7 +1348,10 @@ pk_pills.register('pill_gent_scp096', {
                                         anglething:RotateAroundAxis(JumpscareAnimEntity:GetUp(), 90)
                                         rag:SetAngles(anglething)
                                         rag:Spawn()
-                                        rag:SetNWInt("DrawBlackSqaure_scp096", 1e9+CurTime())
+                                        rag:SetNWFloat("DrawBlackSqaure_scp096", 1e9+CurTime())
+                                        -- não empurra ninguém e não se acumula pela rodada inteira
+                                        rag:SetCollisionGroup(COLLISION_GROUP_DEBRIS)
+                                        SafeRemoveEntityDelayed(rag, 30)
 
                                         JumpscareAnimEntity:Remove()
                                         JumpscareFakeEntity:Remove()
@@ -1338,6 +1359,12 @@ pk_pills.register('pill_gent_scp096', {
                                 end)
                         if victim then
                             return function()
+                                -- chamado antes do fim da animação = ataque cancelado
+                                if CurTime() < jumpscareEndsAt - engine.TickInterval() then
+                                    jumpscareCancelled = true
+                                    SafeRemoveEntity(JumpscareAnimEntity)
+                                    SafeRemoveEntity(JumpscareFakeEntity)
+                                end
                                 if IsValid(victim) then
                                     victim:SetNoDraw(wasHidden)
                                     victim:SetRenderMode(oldRender)
