@@ -374,49 +374,11 @@ else
             local transitionStart = 0
             local transitionTime = 0.25
 
-            hook.Add("Think", name5, function()
-                local allEntities = table.Add(player.GetAll(), ents.GetAll())
-                for k, v in ipairs(allEntities) do
-                    if IsValid(v) then
-                        if v:IsPlayer() and v:Team() == TEAM_SPECTATOR then continue end
-                        if (v:IsPlayer() or v:IsNextBot() or v:IsNPC()) and v:Health() >= 0.1 then
-                            local name = scp096_returntablename(ply, ply.pk_pill_ent)
-                            if v:GetNWBool(name) and ent:GetNWBool("Gentoi_scp96_rage_toggle") then
-                                v:SetNoDraw(false)
-
-                                local realWep = v:GetActiveWeapon()
-                                if IsValid(realWep) and realWep:GetModel() ~= "" and not realWep:GetNoDraw() then
-                                    realWep:SetNoDraw(false)
-                                end
-                            else
-                                if ent:GetNWBool("Gentoi_scp96_rage_toggle") then
-                                    v:SetNoDraw(true)
-
-                                    local realWep = v:GetActiveWeapon()
-                                    if IsValid(realWep) and realWep:GetModel() ~= "" and not realWep:GetNoDraw() then
-                                        realWep:SetNoDraw(true)
-                                    end
-                                else
-                                    v:SetNoDraw(false)
-
-
-                                    local realWep = v:GetActiveWeapon()
-                                    if IsValid(realWep) and realWep:GetModel() ~= "" and not realWep:GetNoDraw() then
-                                        realWep:SetNoDraw(false)
-                                    end
-
-                                end
-                            end 
-
-                        end
-                    end
-                end
-            end)
-
             hook.Add("CalcView", name6, function(ply, pos, ang, fov)
                 local ent = pk_pills.getMappedEnt(ply)
                 if not IsValid(ent) or ply:GetViewEntity() ~= ply then return end
 
+                if not (ent.formTable and ent.formTable.OM_cameratable) then return end
                 local currentOMTable = ent.formTable.OM_cameratable(ply, ent)
                 if not currentOMTable then return end
 
