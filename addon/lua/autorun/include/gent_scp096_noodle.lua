@@ -421,6 +421,7 @@ pk_pills.packStart("SCP 096", "gentoi_noodles_SCP096", "pills/pill_gent_scp096.p
 pk_pills.register('pill_gent_scp096', {
 
     printName='SCP 096',
+    hnsHitbox = {}, -- Hitbox API: caixa = hull da pill (tiros redirecionados)
     Health = 3000,
     
     model="models/Gentoi/scp/scp096.mdl",
